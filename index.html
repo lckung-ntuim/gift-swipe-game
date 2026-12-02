@@ -228,7 +228,7 @@ const toObj = o => {
   return { id:String(o.id), brand:String(o.brand||""), name:String(o.name||""),
     cat: CATS[o.cat] ? o.cat : "生活選物", price, tier: tierOf(price),
     style: STYLES.includes(o.style) ? o.style : "經典優雅",
-    emoji: o.emoji || "🎁", desc: String(o.desc||""),
+    emoji: o.emoji || "🎁", desc: String(o.desc||""), lux: !!o.lux,
     img: /^https:\/\//.test(o.img||"") ? o.img : "",
     url: /^https:\/\//.test(o.link||"") ? o.link : "https://www.google.com/search?q="+encodeURIComponent((o.brand||"")+" "+(o.name||"")) };
 };
@@ -300,19 +300,29 @@ function loadImg(url, ms=5000){
     im.src = url;
   });
 }
+const LUX_SHARE = 0.52;   // 每輪精品（Chanel／LV／Dior／Cartier／Tiffany…）至少佔這個比例
 async function pickRound(){
-  const seen = getSeen();
-  const unseen = shuffle(ITEMS.filter(i => !seen[i.id] && i.img));
-  const old = shuffle(ITEMS.filter(i => seen[i.id] && i.img)).sort((a,b) => seen[a.id] - seen[b.id]);
-  const order = unseen.concat(old);
-  const good = [], t0 = Date.now();
-  for (let k = 0; k < order.length && good.length < ROUND && Date.now() - t0 < 15000; k += 15) {
-    const batch = order.slice(k, k + 15);
-    const oks = await Promise.all(batch.map(i => loadImg(i.img)));
-    batch.forEach((i, j) => { if (oks[j] && good.length < ROUND) good.push(i); });
+  const seen = getSeen(), t0 = Date.now();
+  const order = list => shuffle(list.filter(i => !seen[i.id] && i.img))
+    .concat(shuffle(list.filter(i => seen[i.id] && i.img)).sort((a,b) => seen[a.id] - seen[b.id]));
+  async function take(list, need){
+    const good = [];
+    for (let k = 0; k < list.length && good.length < need && Date.now() - t0 < 15000; k += 15) {
+      const batch = list.slice(k, k + 15);
+      const oks = await Promise.all(batch.map(i => loadImg(i.img)));
+      batch.forEach((i, j) => { if (oks[j] && good.length < need) good.push(i); });
+    }
+    if (good.length < need) list.forEach(i => { if (good.length < need && !good.includes(i)) good.push(i); });
+    return good;
   }
-  if (good.length < ROUND) order.forEach(i => { if (good.length < ROUND && !good.includes(i)) good.push(i); });
-  return shuffle(good);
+  const luxNeed = Math.ceil(ROUND * LUX_SHARE);
+  const [lux, rest] = await Promise.all([
+    take(order(ITEMS.filter(i => i.lux)), luxNeed),
+    take(order(ITEMS.filter(i => !i.lux)), ROUND - luxNeed)
+  ]);
+  let deck = lux.concat(rest);
+  if (deck.length < ROUND) deck = deck.concat(order(ITEMS).filter(i => !deck.includes(i)).slice(0, ROUND - deck.length));
+  return shuffle(deck);
 }
 
 /* ---------------- game state ---------------- */
@@ -413,7 +423,7 @@ function decide(choice, method){
   const it = deckOrder[idx];
   run.choices.push({
     order: idx+1, itemId: it.id, brand: it.brand, name: it.name, url: it.url,
-    category: it.cat, price: it.price, tier: it.tier, style: it.style,
+    category: it.cat, price: it.price, tier: it.tier, style: it.style, lux: it.lux,
     choice, seconds: secs, method, decidedAt: new Date().toISOString()
   });
   const card = $("deck").lastElementChild;
@@ -468,7 +478,8 @@ function analyze(choices){
   const fresh = cands.filter(p => !seen[p.id]);
   if (fresh.length >= 3) cands = fresh;
   if (!cands.length) cands = ITEMS;
-  const ranked = cands.map(p => ({p, s: 1.5*score("style",p.style) + 1.2*score("tier",p.tier) + 1.0*score("cat",p.cat)}))
+  const luxS = (() => { const l = choices.filter(c => c.lux), n = choices.filter(c => !c.lux); const r = a => a.length ? a.filter(c => c.choice !== "nope").length / a.length : 0; return r(l) - r(n); })();
+  const ranked = cands.map(p => ({p, s: 1.5*score("style",p.style) + 1.2*score("tier",p.tier) + 1.0*score("cat",p.cat) + (p.lux ? 0.8 + 2*luxS : 0)}))
                      .sort((a,b)=>b.s-a.s);
   const reco = ranked[0].p;
   return {
