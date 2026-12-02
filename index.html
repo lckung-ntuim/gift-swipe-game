@@ -248,7 +248,7 @@ function heroHTML(it, extra=""){
   return `<div class="hero" style="background:linear-gradient(150deg,${a},${b})">
     <span class="cat">${esc(it.cat)}</span><span class="tier">${esc(it.tier)}</span>
     <span class="emo">${it.emoji}</span>
-    ${it.img ? `<img class="photo" src="${esc(it.img)}" alt="" referrerpolicy="no-referrer" draggable="false" onerror="this.remove()">` : ""}${extra}</div>`;
+    ${it.img ? `<img class="photo" src="${esc(it.img)}" alt="" referrerpolicy="no-referrer" draggable="false" onload="if(this.naturalWidth>this.naturalHeight*1.5){this.style.objectFit='cover';this.style.padding='0'}" onerror="this.remove()">` : ""}${extra}</div>`;
 }
 function b64e(obj){ return btoa(unescape(encodeURIComponent(JSON.stringify(obj)))); }
 function b64d(str){ return JSON.parse(decodeURIComponent(escape(atob(str.trim())))); }
@@ -300,11 +300,33 @@ function loadImg(url, ms=5000){
     im.src = url;
   });
 }
-const LUX_SHARE = 0.52;   // 每輪精品（Chanel／LV／Dior／Cartier／Tiffany…）至少佔這個比例
+const LUX_SHARE = 0.52;   // 每輪精品（Chanel／LV／Dior／Fendi／Le Labo…）至少佔這個比例
 async function pickRound(){
   const seen = getSeen(), t0 = Date.now();
   const order = list => shuffle(list.filter(i => !seen[i.id] && i.img))
     .concat(shuffle(list.filter(i => seen[i.id] && i.img)).sort((a,b) => seen[a.id] - seen[b.id]));
+  // 品牌輪流出場（每個品牌一次一件），同品牌內挑目前最少出現的品類 → 品牌、品類都盡量平均
+  function balanced(list, catCount){
+    const byB = {};
+    list.forEach(i => (byB[i.brand] = byB[i.brand] || []).push(i));
+    const queues = shuffle(Object.keys(byB)).map(b => order(byB[b]));
+    const out = [];
+    while (queues.some(q => q.length)) {
+      for (const q of queues) {
+        if (!q.length) continue;
+        const fresh = !seen[q[0].id];
+        let best = 0;
+        for (let j = 1; j < Math.min(q.length, 12); j++) {
+          if (fresh && seen[q[j].id]) break;
+          if ((catCount[q[j].cat] || 0) < (catCount[q[best].cat] || 0)) best = j;
+        }
+        const it = q.splice(best, 1)[0];
+        catCount[it.cat] = (catCount[it.cat] || 0) + 1;
+        out.push(it);
+      }
+    }
+    return out;
+  }
   async function take(list, need){
     const good = [];
     for (let k = 0; k < list.length && good.length < need && Date.now() - t0 < 15000; k += 15) {
@@ -316,10 +338,11 @@ async function pickRound(){
     return good;
   }
   const luxNeed = Math.ceil(ROUND * LUX_SHARE);
-  const [lux, rest] = await Promise.all([
-    take(order(ITEMS.filter(i => i.lux)), luxNeed),
-    take(order(ITEMS.filter(i => !i.lux)), ROUND - luxNeed)
-  ]);
+  const luxOrder = balanced(ITEMS.filter(i => i.lux && i.img), {});
+  const cc = {};
+  luxOrder.slice(0, luxNeed).forEach(i => cc[i.cat] = (cc[i.cat] || 0) + 1);
+  const restOrder = balanced(ITEMS.filter(i => !i.lux && i.img), cc);
+  const [lux, rest] = await Promise.all([ take(luxOrder, luxNeed), take(restOrder, ROUND - luxNeed) ]);
   let deck = lux.concat(rest);
   if (deck.length < ROUND) deck = deck.concat(order(ITEMS).filter(i => !deck.includes(i)).slice(0, ROUND - deck.length));
   return shuffle(deck);
