@@ -236,6 +236,56 @@ const toObj = o => {
     url: /^https:\/\//.test(o.link||"") ? o.link : "https://www.google.com/search?q="+encodeURIComponent((o.brand||"")+" "+(o.name||"")) };
 };
 let ITEMS = (window.CATALOG || []).map(toObj);
+// 同一商品的不同顏色／尺寸／款式 → 同一個群組 key
+const GK_CAT_VARIANT = /包包|飾品|配件/;   // 這些品類的「 - 顏色」「 in 顏色」後綴視為規格
+const GK_COLORS = "black|white|ivory|cream|beige|tan|camel|brown|chocolate|mocha|taupe|grey|gray|navy|blue|green|olive|sage|red|bordeaux|burgundy|oxblood|pink|blush|rose|purple|plum|lilac|yellow|orange|gold|silver|platinum|rose gold|yellow gold|white gold|two tone|mixed metal|gold vermeil|gold plated|silver plated|18ct gold plated|solid gold|solid white gold|polished|textured|smooth|suede|croc|natural|raffia|patent";
+const GK_SIZE = /\b(nano|mini|micro|petite|small|medium|large|midi|maxi|xs|xl|bb|pm|mm|gm|s|m|l|strass|crystal|diamonds?|pav[eé])\b/g;
+function groupKey(it){
+  let n = String(it.name || "").toLowerCase();
+  const b = String(it.brand || "").toLowerCase();
+  n = n.replace(/（[^）]*）|\([^)]*\)/g, " ")            // （銀色）（款二）(Cypress)
+       .replace(/#\s*\d+.*$/, " ")                        // 唇膏色號 #130 …
+       .replace(/\b\d+(\.\d+)?\s*(ml|g|kg|oz)\b|\b\d+\s*x\s*\d+\s*ml\b|,?\s*\d+\s*in\b/g, " ")  // 容量、長度
+       .replace(/[,，]\s*(mini|small|large)\s*$/, " ");
+  if (GK_CAT_VARIANT.test(it.cat || "")) {
+    n = n.replace(/\s[-–—]\s.*$/, " ")                    // "Mokki Mini - Textured Black"
+         .replace(/\s(in|with)\s.*$/, " ")                // "… in Solid Gold", "with Diamonds"
+         .replace(new RegExp("(\\s(" + GK_COLORS + "))+\\s*$", "g"), " ")
+         .replace(new RegExp("^((" + GK_COLORS + ")\\s)+", "g"), " ")
+         .replace(GK_SIZE, " ");
+  }
+  // 同系列不同配色／材質的特例
+  if (/fendi/.test(b) && /strap you/.test(n)) n = "strap you";
+  if (/louis vuitton/.test(b) && /vivienne/.test(n) && /吊飾/.test(n)) n = "vivienne 吊飾";
+  if (/louis vuitton/.test(b) && /vivienne/.test(n) && /方巾/.test(n)) n = "vivienne 方巾";
+  if (/miu miu/.test(b) && /miu pets/.test(n)) n = "miu pets";
+  if (/miu miu/.test(b) && /迷你吊飾/.test(n)) n = "迷你吊飾";
+  n = n.replace(/\b(the)\b/g, " ").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  return b + "|" + (n || it.id);
+}
+// 同型號（Miu Miu／Fendi 網址裡的型號）也視為同一件；用 union-find 合併
+function modelKey(it){
+  const u = String(it.url || "");
+  let m = u.match(/(miumiu|prada)\.com\/.*\/p\/[^/]+\/([A-Z0-9]{6})_/i); if (m) return m[1].toLowerCase() + "|" + m[2].toUpperCase();
+  m = u.match(/fendi\.com\/tw-zh\/([a-z0-9]{6})[a-z0-9]+\.html/i); if (m) return "fendi|" + m[1].toUpperCase();
+  return "";
+}
+function assignGroups(list){
+  const parent = {};
+  const find = x => parent[x] === undefined || parent[x] === x ? (parent[x] = x) : (parent[x] = find(parent[x]));
+  const union = (a, b) => { a = find(a); b = find(b); if (a !== b) parent[b] = a; };
+  list.forEach(it => { const k = "n:" + groupKey(it), m = modelKey(it); find(k); if (m) union(k, "m:" + m); it._k = k; });
+  list.forEach(it => { it.g = find(it._k); delete it._k; });
+  return list;
+}
+// 某群組（同商品各規格）最近一次被看到的時間
+function groupSeen(seen){
+  const sg = {};
+  ITEMS.forEach(i => { if (seen[i.id] && (!sg[i.g] || seen[i.id] > sg[i.g])) sg[i.g] = seen[i.id]; });
+  return sg;
+}
+
+assignGroups(ITEMS);
 const fmt = n => "NT$" + n.toLocaleString("en-US");
 
 /* ---------------- helpers ---------------- */
@@ -281,7 +331,7 @@ const catalogReady = (async () => {
       if (base.brand && base.name) byId.set(id, base);
     }
     const list = [...byId.values()].map(toObj);
-    if (list.length >= ROUND) ITEMS = list;
+    if (list.length >= ROUND) ITEMS = assignGroups(list);
   } catch (e) { /* keep built-in catalog */ }
 })();
 
@@ -306,8 +356,14 @@ function loadImg(url, ms=5000){
 const LUX_SHARE = 0.52;   // 每輪精品（Chanel／LV／Dior／Fendi／Le Labo…）至少佔這個比例
 async function pickRound(){
   const seen = getSeen(), t0 = Date.now();
-  const order = list => shuffle(list.filter(i => !seen[i.id] && i.img))
-    .concat(shuffle(list.filter(i => seen[i.id] && i.img)).sort((a,b) => seen[a.id] - seen[b.id]));
+  const sg = groupSeen(seen);
+  // 同商品的不同顏色／尺寸只取一個代表；沒看過的商品優先，其次是最久以前看過的
+  const order = list => {
+    const by = new Map();
+    list.filter(i => i.img).forEach(i => { if (!by.has(i.g)) by.set(i.g, []); by.get(i.g).push(i); });
+    const reps = [...by.values()].map(v => { const f = v.filter(i => !seen[i.id]); const pool = f.length ? f : v; return pool[Math.floor(Math.random()*pool.length)]; });
+    return shuffle(reps.filter(i => !sg[i.g])).concat(shuffle(reps.filter(i => sg[i.g])).sort((a,b) => sg[a.g] - sg[b.g]));
+  };
   // 品牌輪流出場（每個品牌一次一件），同品牌內挑目前最少出現的品類 → 品牌、品類都盡量平均
   function balanced(list, catCount){
     const byB = {};
@@ -317,10 +373,10 @@ async function pickRound(){
     while (queues.some(q => q.length)) {
       for (const q of queues) {
         if (!q.length) continue;
-        const fresh = !seen[q[0].id];
+        const fresh = !sg[q[0].g];
         let best = 0;
         for (let j = 1; j < Math.min(q.length, 12); j++) {
-          if (fresh && seen[q[j].id]) break;
+          if (fresh && sg[q[j].g]) break;
           if ((catCount[q[j].cat] || 0) < (catCount[q[best].cat] || 0)) best = j;
         }
         const it = q.splice(best, 1)[0];
@@ -347,7 +403,8 @@ async function pickRound(){
   const restOrder = balanced(ITEMS.filter(i => !i.lux && i.img), cc);
   const [lux, rest] = await Promise.all([ take(luxOrder, luxNeed), take(restOrder, ROUND - luxNeed) ]);
   let deck = lux.concat(rest);
-  if (deck.length < ROUND) deck = deck.concat(order(ITEMS).filter(i => !deck.includes(i)).slice(0, ROUND - deck.length));
+  deck = deck.filter((i, k) => deck.findIndex(j => j.g === i.g) === k);   // 保險：同商品不重複
+  if (deck.length < ROUND) { const used = new Set(deck.map(i => i.g)); deck = deck.concat(order(ITEMS).filter(i => !used.has(i.g)).slice(0, ROUND - deck.length)); }
   return shuffle(deck);
 }
 
@@ -509,10 +566,11 @@ function analyze(choices){
   const avgSec = choices.length ? Math.round(choices.reduce((s,c)=>s+c.seconds,0)/choices.length*10)/10 : 0;
 
   // recommendation: best scoring item in the hidden pool
-  const shown = new Set(choices.map(c=>c.itemId));
-  const seen = getSeen();
-  let cands = ITEMS.filter(p => !shown.has(p.id));
-  const fresh = cands.filter(p => !seen[p.id]);
+  const byId = new Map(ITEMS.map(p => [p.id, p]));
+  const shown = new Set(choices.map(c => (byId.get(c.itemId) || {}).g || c.itemId));   // 這輪看過的商品（含其他顏色／尺寸）都不推薦
+  const sg = groupSeen(getSeen());
+  let cands = ITEMS.filter(p => !shown.has(p.g));
+  const fresh = cands.filter(p => !sg[p.g]);
   if (fresh.length >= 3) cands = fresh;
   if (!cands.length) cands = ITEMS;
   const luxS = (() => { const l = choices.filter(c => c.lux), n = choices.filter(c => !c.lux); const r = a => a.length ? a.filter(c => c.choice !== "nope").length / a.length : 0; return r(l) - r(n); })();
