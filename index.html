@@ -268,6 +268,12 @@ function modelKey(it){
   const u = String(it.url || "");
   let m = u.match(/(miumiu|prada)\.com\/.*\/p\/[^/]+\/([A-Z0-9]{6})_/i); if (m) return m[1].toLowerCase() + "|" + m[2].toUpperCase();
   m = u.match(/fendi\.com\/tw-zh\/([a-z0-9]{6})[a-z0-9]+\.html/i); if (m) return "fendi|" + m[1].toUpperCase();
+  m = u.match(/(bottegaveneta|ysl)\.com\/.*-([A-Z0-9]{6})[A-Z0-9]{9}\.html$/); if (m) return m[1] + "|" + m[2];
+  m = u.match(/loewe\.com\/.*\/([A-Z0-9]{10})-[A-Z0-9]{4}\.html$/); if (m) return "loewe|" + m[1];
+  m = u.match(/gucci\.com\/.*-p-([A-Z0-9]{6})/); if (m) return "gucci|" + m[1];
+  m = u.match(/valentino\.com\/.*-([A-Z0-9]{10})_[A-Z0-9]+$/); if (m) return "valentino|" + m[1];
+  m = u.match(/coach\.com\/.*(?:conf|simple)-([a-z0-9]+)-/); if (m) return "coach|" + m[1];
+  m = u.match(/messika\.com\/.*-(\d{5})-(?:wg|yg|pg)$/); if (m) return "messika|" + m[1];
   return "";
 }
 function assignGroups(list){
